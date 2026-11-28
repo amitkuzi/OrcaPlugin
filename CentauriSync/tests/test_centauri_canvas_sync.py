@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +43,31 @@ CANVAS_REPLY = {
         ],
     }],
 }
+
+
+# GetCanvasInfo (method 2005) result recorded from a Centauri Carbon 2 (firmware 02.01.01.13).
+CC2_CANVAS_INFO = {
+    "active_canvas_id": 0,
+    "active_tray_id": 1,
+    "auto_refill": False,
+    "canvas_list": [{
+        "canvas_id": 0,
+        "connected": 1,
+        "tray_list": [
+            {"brand": "ELEGOO", "filament_code": "0x0009", "filament_color": "#000000", "filament_name": "PLA Basic",
+             "filament_type": "PLA", "max_nozzle_temp": 230, "min_nozzle_temp": 190, "status": 1, "tray_id": 0},
+            {"brand": "Generic", "filament_code": "0x0009", "filament_color": "#F72221", "filament_name": "PLA Basic",
+             "filament_type": "PLA", "max_nozzle_temp": 230, "min_nozzle_temp": 190, "status": 2, "tray_id": 1},
+            {"brand": "Generic", "filament_code": "0x0009", "filament_color": "#FFF242", "filament_name": "PLA Basic",
+             "filament_type": "PLA", "max_nozzle_temp": 230, "min_nozzle_temp": 190, "status": 1, "tray_id": 2},
+            {"brand": "ELEGOO", "filament_code": "0x0000", "filament_color": "#FFFFFF", "filament_name": "PLA",
+             "filament_type": "PLA", "max_nozzle_temp": 230, "min_nozzle_temp": 190, "status": 1, "tray_id": 3},
+        ],
+    }],
+}
+
+CC2_DISCOVERY_RESULT = {"host_name": "Elegoo Centauri Carbon 2", "lan_status": 1, "machine_model": "Centauri Carbon 2",
+                        "protocol_version": "1.0.0", "sn": "F01TESTSERIAL00", "token_status": 1}
 
 
 class PureHelpers(unittest.TestCase):
@@ -102,6 +128,42 @@ class PureHelpers(unittest.TestCase):
         self.assertIn("10.0.0.9", text)
         self.assertIn("IP address", text)
         self.assertIn("refused", ccs.describe_network_error(ConnectionRefusedError(), "h"))
+        self.assertIn("h:1883", ccs.describe_network_error(ConnectionRefusedError(), "h", ccs.CC2_MQTT_PORT))
+
+    def test_discovery_replies_identify_the_model(self):
+        cc = ccs.parse_discovery_reply({"Id": "x", "Data": {"Name": "CC", "MachineName": "Centauri Carbon",
+                                                            "MainboardID": "abc", "FirmwareVersion": "V1.1"}}, "10.0.0.2")
+        self.assertEqual((cc["model"], cc["mainboard_id"], cc["firmware"]), (ccs.MODEL_CC, "abc", "V1.1"))
+        cc2 = ccs.parse_discovery_reply({"id": 0, "result": CC2_DISCOVERY_RESULT}, "10.0.0.3")
+        self.assertEqual((cc2["model"], cc2["mainboard_id"], cc2["host"]), (ccs.MODEL_CC2, "F01TESTSERIAL00", "10.0.0.3"))
+        self.assertEqual(cc2["machine"], "Centauri Carbon 2")
+        self.assertIsNone(ccs.parse_discovery_reply({"id": 0, "result": {"lan_status": 1}}, "h"))
+        self.assertIsNone(ccs.parse_discovery_reply([1], "h"))
+
+    def test_access_code_ignores_orca_placeholder(self):
+        self.assertEqual(ccs.effective_access_code(" TEST42 "), "TEST42")
+        self.assertEqual(ccs.effective_access_code("88888888"), "")
+        self.assertEqual(ccs.effective_access_code(None), "")
+        self.assertEqual(ccs.Cc2Client("h", "88888888").access_code, ccs.CC2_DEFAULT_ACCESS_CODE)
+
+    def test_stored_identity_belongs_to_one_host(self):
+        settings = dict(ccs.DEFAULT_SETTINGS, host="http://10.0.0.3", model="cc2", mainboard_id="SN")
+        self.assertEqual(ccs.stored_identity(settings, "10.0.0.3"), ("cc2", "SN"))
+        self.assertEqual(ccs.stored_identity(settings, "10.0.0.4"), ("", ""))
+        self.assertEqual(ccs.stored_identity(dict(settings, model="bogus"), "10.0.0.3"), ("", "SN"))
+
+    def test_cc2_canvas_info_maps_like_the_cc(self):
+        canvas = ccs.extract_canvas_result({"canvas_info": CC2_CANVAS_INFO, "error_code": 0})
+        self.assertIs(canvas, CC2_CANVAS_INFO)
+        trays = ccs.canvas_to_trays(canvas)
+        self.assertEqual([t["label"] for t in trays], ["A1", "A2", "A3", "A4"])
+        self.assertTrue(all(t["present"] for t in trays))
+        self.assertEqual((trays[0]["filament_id"], trays[0]["id_source"]), ("OFm06H6V", "elegoo"))
+        self.assertEqual((trays[1]["filament_id"], trays[1]["id_source"]), ("OFDSrzZ8", "generic"))
+        self.assertEqual(trays[1]["color"], "F72221FF")
+        msg = ccs.build_push_status(trays, 1, ccs.PRINTER_TYPES[ccs.MODEL_CC2])
+        self.assertEqual(msg["print"]["printer_type"], "Elegoo-CC2")
+        self.assertEqual(msg["print"]["ams"]["tray_exist_bits"], "F")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -218,10 +280,12 @@ class SdcpAgainstMock(unittest.TestCase):
         ccs.SDCP_PORT = self.printer.port
         self._discover = ccs.discover_printers
         ccs.discover_printers = lambda *a, **k: []  # no UDP in tests
+        self._load_settings = ccs.load_settings
 
     def tearDown(self):
         ccs.SDCP_PORT = self._port
         ccs.discover_printers = self._discover
+        ccs.load_settings = self._load_settings
         self.printer.close()
 
     def test_client_learns_mainboard_and_reads_canvas(self):
@@ -295,6 +359,232 @@ class SdcpAgainstMock(unittest.TestCase):
         self.assertEqual(state, ccs.CONNECT_FAILED)
         self.assertIn("127.0.0.1", msg)
         agent.disconnect_printer()
+
+
+# ---------------------------------------------------------------------------------------------
+# Mock Centauri Carbon 2 (MQTT 3.1.1 broker + the printer's JSON-RPC API on an ephemeral port)
+# ---------------------------------------------------------------------------------------------
+
+def mqtt_packet(first_byte, body):
+    length, out = len(body), b""
+    while True:
+        length, digit = divmod(length, 128)
+        out += bytes([digit | (0x80 if length else 0)])
+        if not length:
+            return bytes([first_byte]) + out + body
+
+
+def mqtt_str(text):
+    data = text.encode()
+    return struct.pack("!H", len(data)) + data
+
+
+class MockCc2Printer:
+    SERIAL = CC2_DISCOVERY_RESULT["sn"]
+
+    def __init__(self, access_code="TEST42", register_error="ok"):
+        self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.server.bind(("127.0.0.1", 0))
+        self.server.listen(4)
+        self.port = self.server.getsockname()[1]
+        self.access_code = access_code
+        self.register_error = register_error
+        self.connects = []
+        self.requests = []
+        self.canvas = json.loads(json.dumps(CC2_CANVAS_INFO))
+        self.stop = False
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while not self.stop:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+
+    @staticmethod
+    def _read(conn, buf):
+        def need(n):
+            nonlocal buf
+            while len(buf) < n:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    raise ConnectionError
+                buf += chunk
+        need(2)
+        length, scale, i = 0, 1, 1
+        while True:
+            need(i + 1)
+            digit = buf[i]
+            length += (digit & 0x7F) * scale
+            scale *= 128
+            i += 1
+            if not digit & 0x80:
+                break
+        need(i + length)
+        first, body, buf = buf[0], buf[i:i + length], buf[i + length:]
+        return first >> 4, first & 0x0F, body, buf
+
+    @staticmethod
+    def _strings(body, count):
+        out = []
+        for _ in range(count):
+            n = struct.unpack("!H", body[:2])[0]
+            out.append(body[2:2 + n].decode())
+            body = body[2 + n:]
+        return out, body
+
+    def _publish(self, conn, topic, payload, packet_id=None):
+        flags = 0x30 if packet_id is None else 0x32
+        pid = b"" if packet_id is None else struct.pack("!H", packet_id)
+        conn.sendall(mqtt_packet(flags, mqtt_str(topic) + pid + json.dumps(payload).encode()))
+
+    def _serve(self, conn):
+        buf, packet_id = b"", 0
+        try:
+            while not self.stop:
+                kind, flags, body, buf = self._read(conn, buf)
+                if kind == 1:  # CONNECT
+                    (_proto,), rest = self._strings(body, 1)
+                    (client_id, user, password), _ = self._strings(rest[4:], 3)
+                    self.connects.append((client_id, user, password))
+                    ok = user == "elegoo" and password == self.access_code
+                    conn.sendall(bytes([0x20, 2, 0, 0 if ok else 5]))
+                    if not ok:
+                        return
+                elif kind == 8:  # SUBSCRIBE
+                    assert flags == 0x2, "SUBSCRIBE must carry flags 0010"
+                    conn.sendall(bytes([0x90, 3]) + body[:2] + b"\x01")
+                elif kind == 3:  # PUBLISH
+                    (topic,), payload = self._strings(body, 1)
+                    message = json.loads(payload)
+                    self.requests.append((topic, message))
+                    parts = topic.split("/")
+                    if topic == "elegoo/%s/api_register" % self.SERIAL:
+                        cid = message["client_id"]
+                        self._publish(conn, "elegoo/%s/%s/register_response" % (self.SERIAL, cid),
+                                      {"client_id": cid, "error": self.register_error})
+                    elif parts[-1] == "api_request" and self.register_error in ("ok", "already registered"):
+                        reply_topic = "/".join(parts[:-1] + ["api_response"])
+                        if message.get("method") == ccs.CC2_METHOD_CANVAS_INFO:
+                            result = {"canvas_info": self.canvas, "error_code": 0}
+                        else:
+                            result = {"error_code": 1001}
+                        # A stale answer first: the client must match on its request id.
+                        self._publish(conn, reply_topic, {"id": 999999, "method": 0, "result": {}})
+                        packet_id += 1
+                        self._publish(conn, reply_topic, {"id": message["id"], "method": message["method"],
+                                                          "result": result}, packet_id)
+                elif kind == 14:  # DISCONNECT
+                    return
+        except (OSError, ConnectionError, AssertionError, ValueError):
+            pass
+        finally:
+            conn.close()
+
+    def close(self):
+        self.stop = True
+        self.server.close()
+
+
+class Cc2AgainstMock(unittest.TestCase):
+    def setUp(self):
+        self.printer = MockCc2Printer()
+        self.addCleanup(self.printer.close)
+        patcher = unittest.mock.patch.object(ccs, "CC2_MQTT_PORT", self.printer.port)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        discover = unittest.mock.patch.object(ccs, "discover_printers", return_value=[
+            ccs.parse_discovery_reply({"id": 0, "result": CC2_DISCOVERY_RESULT}, "127.0.0.1")])
+        self.discover = discover.start()
+        self.addCleanup(discover.stop)
+
+    def test_client_registers_and_reads_canvas(self):
+        client = ccs.Cc2Client("127.0.0.1", "TEST42", client_id="0clitest01")
+        client.connect()
+        try:
+            self.assertEqual(client.mainboard_id, MockCc2Printer.SERIAL)
+            self.assertEqual(client.printer_name, "Elegoo Centauri Carbon 2")
+            for _ in range(2):
+                canvas = client.get_canvas()
+                self.assertEqual(len(canvas["canvas_list"][0]["tray_list"]), 4)
+            with self.assertRaisesRegex(ccs.SdcpError, "rejected request 1002"):
+                client.request(1002)
+        finally:
+            client.close()
+        self.assertEqual(self.printer.connects[0], ("0clitest01", "elegoo", "TEST42"))
+        topics = [t for t, _ in self.printer.requests]
+        self.assertEqual(topics[0], "elegoo/%s/api_register" % MockCc2Printer.SERIAL)
+        self.assertEqual(self.printer.requests[0][1], {"request_id": "0clitest01", "client_id": "0clitest01"})
+        self.assertEqual(self.printer.requests[1], ("elegoo/%s/0clitest01/api_request" % MockCc2Printer.SERIAL,
+                                                    {"method": 2005, "id": 1}))
+
+    def test_wrong_access_code_is_explained(self):
+        client = ccs.Cc2Client("127.0.0.1", "WRONG1", serial=MockCc2Printer.SERIAL)
+        with self.assertRaisesRegex(ccs.SdcpError, "access code"):
+            client.connect()
+        client.close()
+
+    def test_client_limit_is_explained(self):
+        self.printer.register_error = "too many clients"
+        client = ccs.Cc2Client("127.0.0.1", "TEST42", serial=MockCc2Printer.SERIAL)
+        try:
+            with self.assertRaisesRegex(ccs.SdcpError, "maximum number of LAN clients"):
+                client.connect()
+        finally:
+            client.close()
+
+    def test_agent_detects_cc2_and_pushes_cc2_type(self):
+        agent = ccs.CentauriCanvasAgent()
+        got = threading.Event()
+        events, messages = [], []
+        agent.set_on_local_connect_fn(lambda s, d, m: events.append((s, d, m)))
+        agent.set_on_local_message_fn(lambda dev, text: (messages.append(json.loads(text)), got.set()))
+
+        class Params:
+            dev_id = "127.0.0.1"
+            host = "127.0.0.1"
+            password = "TEST42"
+        with unittest.mock.patch.object(ccs, "load_settings", return_value=dict(ccs.DEFAULT_SETTINGS, poll_seconds=1.0)):
+            self.assertEqual(agent.connect_printer(Params()), 0)
+            self.addCleanup(agent.disconnect_printer)
+            self.assertTrue(got.wait(5), "no push_status received")
+        self.assertEqual(events[0][0], ccs.CONNECT_OK)
+        status = messages[0]["print"]
+        self.assertEqual(status["printer_type"], "Elegoo-CC2")
+        self.assertEqual([t["tray_info_idx"] for t in status["ams"]["ams"][0]["tray"]],
+                         ["OFm06H6V", "OFDSrzZ8", "OFDSrzZ8", "OFvgE0Zh"])
+        self.assertEqual(self.printer.connects[0], (ccs.CC2_CLIENT_IDS["agent"], "elegoo", "TEST42"))
+
+        self.printer.canvas["canvas_list"][0]["tray_list"][0]["filament_color"] = "#00FF00"
+        before = len(messages)
+        agent.fetch_filament_info("127.0.0.1", None)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not any(
+                m["print"]["ams"]["ams"][0]["tray"][0]["tray_color"] == "00FF00FF" for m in messages[before:]):
+            time.sleep(0.05)
+        self.assertTrue(any(m["print"]["ams"]["ams"][0]["tray"][0]["tray_color"] == "00FF00FF" for m in messages[before:]))
+        agent.disconnect_printer()
+
+    def test_malformed_length_closes_transport(self):
+        transport = unittest.mock.Mock()
+        client = ccs.MqttClient.__new__(ccs.MqttClient)
+        client.sock = transport
+        client._buffer = b"\x30\xff\xff\xff\xff\x01"
+        with self.assertRaisesRegex(ccs.SdcpError, "malformed"):
+            client.recv(1)
+        transport.close.assert_called_once()
+
+    def test_oversized_packet_is_rejected(self):
+        transport = unittest.mock.Mock()
+        client = ccs.MqttClient.__new__(ccs.MqttClient)
+        client.sock = transport
+        client._buffer = b"\x30\x80\x80\x80\x01"  # 2 MiB remaining length
+        with self.assertRaisesRegex(ccs.SdcpError, "size limit"):
+            client.recv(1)
+        transport.close.assert_called_once()
+        transport.recv.assert_not_called()
 
 
 if __name__ == "__main__":
