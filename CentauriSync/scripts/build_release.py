@@ -106,5 +106,5 @@ def build(out):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description="Build and verify the approved CentauriSync prerelease assets, without publishing.")
-    parser.add_argument("--out",type=Path,default=ROOT/"dist"/"prerelease-0.2.0")
+    parser.add_argument("--out",type=Path,default=ROOT/"dist"/"prerelease-0.3.0")
     print("Built + verified:", build(parser.parse_args().out))

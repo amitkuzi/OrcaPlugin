@@ -4,9 +4,9 @@ Version and date come from `PLUGIN_VERSION` / `RELEASE_DATE` in
 `centauri_canvas_sync/centauri_canvas_sync.py` (the PEP 723 header carries the same version; a unit
 test enforces it).
 
-## Unreleased
+## 0.3.0 prerelease – 2026-11-28
 
-Centauri Carbon 2 support. The plugin version, package ID and agent ID are unchanged until the next release.
+Prerelease adding Centauri Carbon 2 support. The original plugin filename, package ID and agent ID remain unchanged for upgrades.
 
 - CC2 CANVAS trays are read over the printer's MQTT API (TCP 1883, user `elegoo`, access code as password, method 2005 `GetCanvasInfo`), the same API OrcaSlicer's ElegooLink device panel uses. Read-only: no other request is sent.
 - The printer model is detected by UDP discovery (SDCP `M99999` on port 3000, CC2 method 7000 on port 52700) and remembered per host by setup. The agent reports `Elegoo-CC2` for a CC2, so OrcaSlicer no longer offers to switch to a Centauri Carbon preset.

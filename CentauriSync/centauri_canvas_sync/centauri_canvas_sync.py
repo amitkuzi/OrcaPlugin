@@ -6,7 +6,7 @@
 # name = "CentauriSync"
 # description = "Syncs the filament types and colours loaded in an Elegoo Centauri Carbon or Centauri Carbon 2 CANVAS unit into OrcaSlicer's filament slots (native Sync button)."
 # author = "amitkuzi"
-# version = "0.2.0"
+# version = "0.3.0"
 # homepage = "https://amitkuzi.github.io/"
 # ///
 # SPDX-License-Identifier: AGPL-3.0-only
@@ -50,8 +50,8 @@ except ImportError:  # pragma: no cover - exercised only outside OrcaSlicer
 # Canonical version source. The PEP 723 header above must carry the same version string; the
 # unit tests check that the two agree.
 # --------------------------------------------------------------------------------------------
-PLUGIN_VERSION = "0.2.0"
-RELEASE_DATE = "2026-11-21"
+PLUGIN_VERSION = "0.3.0"
+RELEASE_DATE = "2026-11-28"
 RELEASE_STATUS = "prerelease"
 AUTHOR_URL = "https://amitkuzi.github.io/"
 
