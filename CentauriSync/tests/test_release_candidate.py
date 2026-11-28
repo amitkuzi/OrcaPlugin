@@ -133,6 +133,36 @@ class CandidateContract(unittest.TestCase):
         self.assertIn("message",result)
         transaction.set.assert_called_once_with("printer_agent", ccs.AGENT_ID)
 
+    def test_setup_hint_only_for_unconfigured_centauri_presets(self):
+        self.assertIn("Elegoo Centauri Carbon 2 printer preset", ccs.setup_hint("Elegoo Centauri Carbon 2", ""))
+        self.assertIn(ccs.SETUP_NAME, ccs.setup_hint("Elegoo Centauri Carbon", "orca"))
+        self.assertEqual(ccs.setup_hint("Elegoo Centauri Carbon 2", ccs.AGENT_ID), "")
+        self.assertEqual(ccs.setup_hint("Bambu Lab X1 Carbon", ""), "")
+
+    def test_selecting_an_unconfigured_centauri_preset_notifies_once(self):
+        from unittest.mock import Mock
+        fake_orca = Mock()
+        fake_orca.LifecycleEvent.PresetSelected = "PresetSelected"
+        values = {"printer_model": "Elegoo Centauri Carbon 2", "printer_agent": "orca"}
+        preset = fake_orca.host.preset_bundle.return_value.current_printer_preset.return_value
+        preset.name = "CC2"
+        preset.config_value.side_effect = values.get
+        setup = ccs.CentauriCanvasSetup()
+        printer = SimpleNamespace(msg="printer")
+        with patch.object(ccs, "orca", fake_orca):
+            setup.on_lifecycle_event("PresetSelected", printer)
+            setup.on_lifecycle_event("PresetSelected", printer)
+            setup.on_lifecycle_event("PresetSelected", SimpleNamespace(msg="filament"))
+            setup.on_lifecycle_event("SliceStarted", printer)
+            preset.name = "CC2 configured"
+            values["printer_agent"] = ccs.AGENT_ID
+            setup.on_lifecycle_event("PresetSelected", printer)
+        fake_orca.host.ui.push_notification.assert_called_once()
+        level, text = fake_orca.host.ui.push_notification.call_args.args
+        self.assertIs(level, fake_orca.host.ui.NotificationLevel.RegularNotificationLevel)
+        self.assertIn(ccs.SETUP_NAME, text)
+        fake_orca.host.preset.printer.begin_update.assert_not_called()
+
     def test_handshake_requires_accept_and_closes_failed_connection(self):
         class MissingAccept:
             closed = False

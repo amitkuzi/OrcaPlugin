@@ -2,12 +2,12 @@
 
 Sync the filament type and colour from an Elegoo Centauri Carbon or Centauri Carbon 2 CANVAS to OrcaSlicer's native **Sync filaments** action. LAN only, no cloud and no Python dependencies beyond the standard library.
 
-**Version 0.3.0 prerelease · 2026-11-28.** Mock printer and synthetic upgrade tests passed. It has not been validated inside OrcaSlicer; test only in a disposable profile first. Centauri Carbon 2 support read one real CC2 (firmware 02.01.01.13, four CANVAS trays) through the plugin code on Linux, outside OrcaSlicer. No macOS compatibility claim. [Amit Kuzi](https://amitkuzi.github.io/) · [Changelog](CHANGELOG.md) · [Test and rollback plan](TEST-PLAN.md).
+**Version 0.3.0 prerelease · 2026-11-28.** Mock printer and synthetic upgrade tests passed. Test only in a disposable profile first. Centauri Carbon 2 support was checked in OrcaSlicer 2.5.2 on Linux with one CC2 (firmware 02.01.01.13): setup configured the preset and native Sync filled all four CANVAS trays. Reconnects and the Centauri Carbon have not been rechecked inside OrcaSlicer. No macOS compatibility claim. [Amit Kuzi](https://amitkuzi.github.io/) · [Changelog](CHANGELOG.md) · [Test and rollback plan](TEST-PLAN.md).
 
 ## Fresh install
 
 1. OrcaSlicer **2.5.1** (requires its Python plugin system): choose **File → Plugins → Install local plugin** and point to `centauri_canvas_sync.py` from the extracted ZIP release package (which also contains the license and notices). Do not rename the file or select the ZIP itself.
-2. Enable **CentauriSync**. Select an Elegoo Centauri Carbon or Centauri Carbon 2 preset and run **Centauri CANVAS setup**.
+2. Enable **CentauriSync**. Select an Elegoo Centauri Carbon or Centauri Carbon 2 preset and run **Centauri CANVAS setup** (Speed Dial or the Plugins menu). Selecting such a preset before it is set up shows a reminder notification once per preset and session; OrcaSlicer does not let a plug-in open or apply the setup by itself.
 3. Enter the printer IP or choose **Find printer**, then **Test & preview**. For a Centauri Carbon 2, also enter its LAN access code (the field is prefilled from the preset's ElegooLink API key; empty means the printer default `123456`). When satisfied, choose **Use this printer in the current printer preset** and save the preset.
 4. Click OrcaSlicer's **Sync filaments** beside Filament. If Orca asks for network/background-thread permissions, review the prompts. Do not turn on unrestricted full access.
 5. Keep **Preferences → Developer → Experimental Features → Use printer agents instead of print hosts** off. CentauriSync does not print or upload; continue using the existing print host. Setup retains any existing print-host URL for the same device address; choosing a different address changes its host field, so verify special ports or paths manually.

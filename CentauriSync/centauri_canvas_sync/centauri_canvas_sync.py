@@ -1338,13 +1338,43 @@ def _match_label(tray):
     return "by type: %s" % tray["filament_type"]
 
 
+SETUP_NAME = "Centauri CANVAS setup"
+
+
+def setup_hint(printer_model, printer_agent) -> str:
+    """Notification text for a Centauri preset that does not use the CANVAS agent yet, else ''."""
+    model = PRESET_MODELS.get(str(printer_model or "").strip().casefold())
+    if model is None or str(printer_agent or "") == AGENT_ID:
+        return ""
+    return ("CentauriSync: this Elegoo %s printer preset does not sync CANVAS filaments yet. Run '%s' "
+            "(Speed Dial or the Plugins menu) to connect it." % (MODEL_LABELS[model], SETUP_NAME))
+
+
 class CentauriCanvasSetup(_ScriptBase):
     window = None
     _commands = None
     _cancelled = False
 
+    def __init__(self):
+        super().__init__()
+        self._hinted_presets = set()
+
     def get_name(self):
-        return "Centauri CANVAS setup"
+        return SETUP_NAME
+
+    def on_lifecycle_event(self, event, ctx):
+        # Orca cannot start a Script capability for a plugin, and preset edits need the Script
+        # worker, so selecting a Centauri preset only points the user to the setup, once per preset
+        # and session. Fires on the UI thread, where reading presets is safe.
+        if orca is None or event != orca.LifecycleEvent.PresetSelected or getattr(ctx, "msg", "") not in ("", "printer"):
+            return
+        preset = self._current_printer_preset()
+        if preset is None or preset.name in self._hinted_presets:
+            return
+        hint = setup_hint(self._preset_value("printer_model"), self._preset_value("printer_agent"))
+        if hint:
+            self._hinted_presets.add(preset.name)
+            orca.host.ui.push_notification(orca.host.ui.NotificationLevel.RegularNotificationLevel, hint)
 
     def execute(self):
         import queue
@@ -1365,7 +1395,8 @@ class CentauriCanvasSetup(_ScriptBase):
                     reply = self._handle(message)
                 except Exception as error:
                     reply = {"error": "Changing the printer preset failed (%s: %s). Select an 'Elegoo Centauri "
-                                      "Carbon' printer preset and try again." % (type(error).__name__, error)}
+                                      "Carbon' or 'Elegoo Centauri Carbon 2' printer preset and try again."
+                                      % (type(error).__name__, error)}
                 self._post(reply)
         except Exception as error:
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError,
