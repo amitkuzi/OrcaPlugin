@@ -4,6 +4,11 @@ Version and date come from `PLUGIN_VERSION` / `RELEASE_DATE` in
 `centauri_canvas_sync/centauri_canvas_sync.py` (the PEP 723 header carries the same version; a unit
 test enforces it).
 
+## Unreleased
+
+- A printer that misses the discovery probe is no longer assumed to be a Centauri Carbon. The agent and **Test & preview** try the Centauri Carbon (keeping a saved 0.2.0 MainboardID), then the Centauri Carbon 2, and report why each failed.
+- The setup reminder shown on preset selection can no longer raise into OrcaSlicer's event dispatch; a failure is only logged.
+
 ## 0.3.1 prerelease – 2026-11-29
 
 - Save the default CC2 access code when a previously configured custom code is cleared.
