@@ -4,6 +4,24 @@ Version and date come from `PLUGIN_VERSION` / `RELEASE_DATE` in
 `centauri_canvas_sync/centauri_canvas_sync.py` (the PEP 723 header carries the same version; a unit
 test enforces it).
 
+## 0.3.1 prerelease – 2026-11-29
+
+- Save the default CC2 access code when a previously configured custom code is cleared.
+- Keep the saved MainboardID for the same Centauri Carbon when upgrading from 0.2.0 and UDP discovery is silent.
+- Close the previous connection before a replacement session reuses the CC2 MQTT client ID.
+- Automated regression tests cover all three fixes. Hardware checks for this build are pending.
+
+## 0.3.0 prerelease – 2026-11-28
+
+Prerelease adding Centauri Carbon 2 support. The original plugin filename, package ID and agent ID remain unchanged for upgrades.
+
+- CC2 CANVAS trays are read over the printer's MQTT API (TCP 1883, user `elegoo`, access code as password, method 2005 `GetCanvasInfo`), the same API OrcaSlicer's ElegooLink device panel uses. Read-only: no other request is sent.
+- The printer model is detected by UDP discovery (SDCP `M99999` on port 3000, CC2 method 7000 on port 52700) and remembered per host by setup. The agent reports `Elegoo-CC2` for a CC2, so OrcaSlicer no longer offers to switch to a Centauri Carbon preset.
+- Setup accepts Centauri Carbon 2 presets, has an access-code field and writes a changed code to the preset's `printhost_apikey`. It refuses a preset of the other model when the host is known.
+- Selecting a Centauri Carbon or CC2 printer preset that does not use the CANVAS agent shows a notification pointing to the setup, once per preset and session (`PresetSelected` lifecycle event). OrcaSlicer only allows preset edits from a running Script capability, so the setup is not opened automatically.
+- A remembered printer identity is used only for its own host; a different host is detected afresh.
+- Verified: unit tests against a mock MQTT printer, and OrcaSlicer 2.5.2 on Linux with one CC2 (firmware 02.01.01.13), where setup configured the preset and native Sync filled the four trays. Reconnects and the Centauri Carbon remain to be rechecked in OrcaSlicer.
+
 ## 0.2.0 prerelease – 2026-11-21
 
 Prerelease. Mock-printer and upgrade fixtures passed. Real OrcaSlicer and physical printer verification are pending. Branding is now CentauriSync. The original plugin filename, package ID and agent ID remain unchanged for upgrades.
