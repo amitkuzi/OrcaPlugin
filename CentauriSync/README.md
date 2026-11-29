@@ -2,7 +2,7 @@
 
 Sync the filament type and colour from an Elegoo Centauri Carbon or Centauri Carbon 2 CANVAS to OrcaSlicer's native **Sync filaments** action. LAN only, no cloud and no Python dependencies beyond the standard library.
 
-**Version 0.3.0 prerelease · 2026-11-28.** Mock printer and synthetic upgrade tests passed. Test only in a disposable profile first. Centauri Carbon 2 support was checked in OrcaSlicer 2.5.2 on Linux with one CC2 (firmware 02.01.01.13): setup configured the preset and native Sync filled all four CANVAS trays. Reconnects and the Centauri Carbon have not been rechecked inside OrcaSlicer. No macOS compatibility claim. [Amit Kuzi](https://amitkuzi.github.io/) · [Changelog](CHANGELOG.md) · [Test and rollback plan](TEST-PLAN.md).
+**Version 0.3.1 prerelease · 2026-11-29.** Mock printer and synthetic upgrade tests passed. Test only in a disposable profile first. The 0.3.0 build was checked in OrcaSlicer 2.5.2 on Linux with one Centauri Carbon 2 (firmware 02.01.01.13), where native Sync filled all four CANVAS trays. Hardware checks for 0.3.1 are pending. [Amit Kuzi](https://amitkuzi.github.io/) · [Changelog](CHANGELOG.md) · [Test and rollback plan](TEST-PLAN.md).
 
 ## Fresh install
 

@@ -6,7 +6,7 @@
 # name = "CentauriSync"
 # description = "Syncs the filament types and colours loaded in an Elegoo Centauri Carbon or Centauri Carbon 2 CANVAS unit into OrcaSlicer's filament slots (native Sync button)."
 # author = "amitkuzi"
-# version = "0.3.0"
+# version = "0.3.1"
 # homepage = "https://amitkuzi.github.io/"
 # ///
 # SPDX-License-Identifier: AGPL-3.0-only
@@ -39,6 +39,7 @@ import socket
 import struct
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 try:  # Inside OrcaSlicer. The pure helpers below stay importable without it (unit tests).
@@ -50,8 +51,8 @@ except ImportError:  # pragma: no cover - exercised only outside OrcaSlicer
 # Canonical version source. The PEP 723 header above must carry the same version string; the
 # unit tests check that the two agree.
 # --------------------------------------------------------------------------------------------
-PLUGIN_VERSION = "0.3.0"
-RELEASE_DATE = "2026-11-28"
+PLUGIN_VERSION = "0.3.1"
+RELEASE_DATE = "2026-11-29"
 RELEASE_STATUS = "prerelease"
 AUTHOR_URL = "https://amitkuzi.github.io/"
 
@@ -1056,6 +1057,7 @@ class CentauriCanvasAgent(_AgentBase):
     def __init__(self):
         super().__init__()
         self._lock = threading.RLock()
+        self._session_lock = threading.Lock()
         self._callbacks = {}
         self._selected = ""
         self._worker = None
@@ -1132,8 +1134,10 @@ class CentauriCanvasAgent(_AgentBase):
             return NETWORK_FAILURE
         # The preset's printhost_apikey arrives as the password; a CC2 uses it as its access code.
         access_code = effective_access_code(getattr(params, "password", ""))
-        self.disconnect_printer()
         with self._lock:
+            self._stop.set()
+            self._wake.set()
+            self._worker = None
             self._dev_id, self._host = dev_id, host
             self._stop = threading.Event()
             self._wake = threading.Event()
@@ -1153,10 +1157,10 @@ class CentauriCanvasAgent(_AgentBase):
 
     def disconnect_printer(self):
         with self._lock:
-            worker, stop = self._worker, self._stop
+            worker = self._worker
             self._worker = None
-        stop.set()
-        self._wake.set()
+            self._stop.set()
+            self._wake.set()
         if worker is not None and worker is not threading.current_thread():
             worker.join(timeout=1.5)
         return NETWORK_SUCCESS
@@ -1168,32 +1172,44 @@ class CentauriCanvasAgent(_AgentBase):
         connected_once = False
         failures = 0
         while not stop.is_set():
-            client = None
             try:
                 if not model:
                     # No setup for this host yet: ask the printer. Silent printers keep the
                     # original Centauri Carbon behaviour.
                     found = probe_printer(host)
                     model = found["model"] if found else MODEL_CC
-                    mainboard_id = found["mainboard_id"] if found else ""
-                client = make_client(model, host, mainboard_id, access_code)
-                client.connect()
-                canvas = client.get_canvas()
-                mainboard_id = client.mainboard_id or mainboard_id
-                if not connected_once:
-                    connected_once = True
-                    self._emit_connect(CONNECT_OK, dev_id, "0")
-                    _log("connected to %s (%s)" % (host, client.printer_name or MODEL_LABELS[model]))
-                failures = 0
-                self.last_error = ""
-                while not stop.is_set():
-                    self._publish(dev_id, canvas, PRINTER_TYPES[model])
-                    wake.wait(poll)
-                    wake.clear()
+                    if found and found["mainboard_id"]:
+                        mainboard_id = found["mainboard_id"]
+                if stop.is_set():
+                    return
+                # A replacement must wait for the old socket to close before reusing its MQTT client ID.
+                with self._session_lock:
                     if stop.is_set():
-                        break
-                    canvas = client.get_canvas()
+                        return
+                    with closing(make_client(model, host, mainboard_id, access_code)) as client:
+                        client.connect()
+                        if stop.is_set():
+                            return
+                        canvas = client.get_canvas()
+                        if stop.is_set():
+                            return
+                        mainboard_id = client.mainboard_id or mainboard_id
+                        if not connected_once:
+                            connected_once = True
+                            self._emit_connect(CONNECT_OK, dev_id, "0")
+                            _log("connected to %s (%s)" % (host, client.printer_name or MODEL_LABELS[model]))
+                        failures = 0
+                        self.last_error = ""
+                        while not stop.is_set():
+                            self._publish(dev_id, canvas, PRINTER_TYPES[model])
+                            wake.wait(poll)
+                            wake.clear()
+                            if stop.is_set():
+                                break
+                            canvas = client.get_canvas()
             except Exception as error:  # report, then retry or give up
+                if stop.is_set():
+                    return
                 self.last_error = describe_network_error(error, host, client_port(model))
                 failures += 1
                 _log("connection problem: %s" % self.last_error)
@@ -1206,9 +1222,6 @@ class CentauriCanvasAgent(_AgentBase):
                         self._emit_connect(CONNECT_LOST, dev_id, self.last_error)
                     return
                 stop.wait(min(10.0, 2.0 * failures))
-            finally:
-                if client is not None:
-                    client.close()
 
     def _publish(self, dev_id, canvas, printer_type):
         trays = canvas_to_trays(canvas, load_overrides())
@@ -1537,9 +1550,10 @@ class CentauriCanvasSetup(_ScriptBase):
             if parse_host(previous_host).casefold() != host.casefold():
                 transaction.set("print_host", host)
             access_code = effective_access_code(message.get("access_code"))
-            if model == MODEL_CC2 and access_code and access_code != message.get("previous_access_code"):
+            previous_access_code = effective_access_code(message.get("previous_access_code"))
+            if model == MODEL_CC2 and access_code != previous_access_code:
                 # Orca hands printhost_apikey to the agent; ElegooLink uploads use the same code.
-                transaction.set("printhost_apikey", access_code)
+                transaction.set("printhost_apikey", access_code or CC2_DEFAULT_ACCESS_CODE)
             result = transaction.commit()
             save_settings({**settings, "host": host, "model": model, "mainboard_id": mainboard_id})
             return {"message": "Printer preset '%s' now uses the CANVAS sync agent with IP %s.%s Save the "

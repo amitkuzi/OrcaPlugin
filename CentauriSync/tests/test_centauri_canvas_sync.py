@@ -15,6 +15,7 @@ import time
 import unittest
 import unittest.mock
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "centauri_canvas_sync"))
@@ -360,6 +361,23 @@ class SdcpAgainstMock(unittest.TestCase):
         self.assertIn("127.0.0.1", msg)
         agent.disconnect_printer()
 
+    def test_agent_preserves_legacy_mainboard_id_when_discovery_is_silent(self):
+        settings = {"host": "127.0.0.1", "mainboard_id": MockPrinter.MAINBOARD}
+        agent = ccs.CentauriCanvasAgent()
+        received = threading.Event()
+        agent.set_on_local_message_fn(lambda *_: received.set())
+        with unittest.mock.patch.object(ccs, "load_settings", return_value=settings), \
+                unittest.mock.patch.object(ccs, "discover_printers", return_value=[]) as discover:
+            try:
+                self.assertEqual(agent.connect_printer(SimpleNamespace(host=settings["host"])), ccs.NETWORK_SUCCESS)
+                self.assertTrue(received.wait(5), "no CANVAS status received")
+            finally:
+                agent.disconnect_printer()
+        discover.assert_called_once()
+        first = self.printer.requests[0]["Data"]
+        self.assertEqual(first["Cmd"], ccs.CMD_CANVAS_STATUS)
+        self.assertEqual(first["MainboardID"], MockPrinter.MAINBOARD)
+
 
 # ---------------------------------------------------------------------------------------------
 # Mock Centauri Carbon 2 (MQTT 3.1.1 broker + the printer's JSON-RPC API on an ephemeral port)
@@ -566,6 +584,69 @@ class Cc2AgainstMock(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(any(m["print"]["ams"]["ams"][0]["tray"][0]["tray_color"] == "00FF00FF" for m in messages[before:]))
         agent.disconnect_printer()
+
+    def test_agent_closes_old_cc2_session_before_opening_replacement(self):
+        agent = ccs.CentauriCanvasAgent()
+        old_connect_started = threading.Event()
+        release_old_connect = threading.Event()
+        old_closed = threading.Event()
+        replacement_received = threading.Event()
+        opened_before_old_closed = threading.Event()
+        agent.set_on_local_message_fn(lambda device, _: replacement_received.set() if device == "replacement" else None)
+        settings = dict(ccs.DEFAULT_SETTINGS, host="127.0.0.1", model=ccs.MODEL_CC2,
+                        mainboard_id=MockCc2Printer.SERIAL)
+        first = unittest.mock.Mock(mainboard_id=MockCc2Printer.SERIAL, printer_name="Mock CC2")
+        second = unittest.mock.Mock(mainboard_id=MockCc2Printer.SERIAL, printer_name="Mock CC2")
+        first.get_canvas.return_value = CANVAS_REPLY
+        second.get_canvas.return_value = CANVAS_REPLY
+
+        def connect_old():
+            old_connect_started.set()
+            release_old_connect.wait(5)
+
+        def connect_replacement():
+            if not old_closed.is_set():
+                opened_before_old_closed.set()
+
+        first.connect.side_effect = connect_old
+        first.close.side_effect = old_closed.set
+        second.connect.side_effect = connect_replacement
+        with unittest.mock.patch.object(ccs, "load_settings", return_value=settings), \
+                unittest.mock.patch.object(ccs, "make_client", side_effect=[first, second]):
+            try:
+                agent.connect_printer(SimpleNamespace(host=settings["host"], dev_id="old"))
+                self.assertTrue(old_connect_started.wait(5))
+                old_worker = agent._worker
+                agent.connect_printer(SimpleNamespace(host=settings["host"], dev_id="replacement"))
+                self.assertFalse(opened_before_old_closed.wait(0.2), "the old MQTT session still owned the client ID")
+                release_old_connect.set()
+                self.assertTrue(replacement_received.wait(5), "replacement did not receive CANVAS status")
+                old_worker.join(timeout=5)
+                self.assertFalse(old_worker.is_alive())
+                first.get_canvas.assert_not_called()
+                second.connect.assert_called_once()
+                self.assertFalse(opened_before_old_closed.is_set())
+            finally:
+                release_old_connect.set()
+                agent.disconnect_printer()
+
+    def test_preview_and_apply_use_the_default_when_custom_access_code_is_cleared(self):
+        self.printer.access_code = ccs.CC2_DEFAULT_ACCESS_CODE
+        fake_orca = unittest.mock.Mock()
+        transaction = fake_orca.host.preset.printer.begin_update.return_value
+        transaction.commit.return_value = SimpleNamespace(target_name="CC2", dirty=True)
+        setup = ccs.CentauriCanvasSetup()
+        with unittest.mock.patch.object(ccs, "orca", fake_orca), \
+                unittest.mock.patch.object(ccs, "load_settings", return_value=ccs.DEFAULT_SETTINGS), \
+                unittest.mock.patch.object(ccs, "save_settings"):
+            preview = setup._handle({"command": "test", "host": "127.0.0.1", "access_code": ""})
+            applied = setup._handle({"command": "setup", "host": "127.0.0.1", "access_code": "",
+                                     "preset_model": "Elegoo Centauri Carbon 2", "previous_access_code": "OLD-CODE",
+                                     "previous_print_host": "127.0.0.1"})
+        self.assertIn("trays", preview)
+        self.assertIn("message", applied)
+        self.assertEqual(self.printer.connects[0][2], ccs.CC2_DEFAULT_ACCESS_CODE)
+        transaction.set.assert_any_call("printhost_apikey", ccs.CC2_DEFAULT_ACCESS_CODE)
 
     def test_malformed_length_closes_transport(self):
         transport = unittest.mock.Mock()

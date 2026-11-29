@@ -4,6 +4,13 @@ Version and date come from `PLUGIN_VERSION` / `RELEASE_DATE` in
 `centauri_canvas_sync/centauri_canvas_sync.py` (the PEP 723 header carries the same version; a unit
 test enforces it).
 
+## 0.3.1 prerelease – 2026-11-29
+
+- Save the default CC2 access code when a previously configured custom code is cleared.
+- Keep the saved MainboardID for the same Centauri Carbon when upgrading from 0.2.0 and UDP discovery is silent.
+- Close the previous connection before a replacement session reuses the CC2 MQTT client ID.
+- Automated regression tests cover all three fixes. Hardware checks for this build are pending.
+
 ## 0.3.0 prerelease – 2026-11-28
 
 Prerelease adding Centauri Carbon 2 support. The original plugin filename, package ID and agent ID remain unchanged for upgrades.
