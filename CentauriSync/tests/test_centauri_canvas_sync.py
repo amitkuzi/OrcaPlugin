@@ -585,6 +585,43 @@ class Cc2AgainstMock(unittest.TestCase):
         self.assertTrue(any(m["print"]["ams"]["ams"][0]["tray"][0]["tray_color"] == "00FF00FF" for m in messages[before:]))
         agent.disconnect_printer()
 
+    def _closed_sdcp_port(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        patcher = unittest.mock.patch.object(ccs, "SDCP_PORT", port)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_agent_finds_cc2_when_the_first_discovery_reply_is_lost(self):
+        self._closed_sdcp_port()
+        reply = self.discover.return_value
+        self.discover.return_value = None
+        self.discover.side_effect = [[], reply, reply]  # probe lost; the SDCP and CC2 clients look again
+        agent = ccs.CentauriCanvasAgent()
+        got = threading.Event()
+        events, messages = [], []
+        agent.set_on_local_connect_fn(lambda s, d, m: events.append(s))
+        agent.set_on_local_message_fn(lambda dev, text: (messages.append(json.loads(text)), got.set()))
+        with unittest.mock.patch.object(ccs, "load_settings", return_value=dict(ccs.DEFAULT_SETTINGS)):
+            agent.connect_printer(SimpleNamespace(dev_id="cc2", host="127.0.0.1", password="TEST42"))
+            self.addCleanup(agent.disconnect_printer)
+            self.assertTrue(got.wait(10), "no push_status received")
+        self.assertEqual(events[0], ccs.CONNECT_OK)
+        self.assertEqual(messages[0]["print"]["printer_type"], "Elegoo-CC2")
+
+    def test_setup_test_explains_both_models_when_nothing_answers(self):
+        self._closed_sdcp_port()
+        self.discover.return_value = []
+        with unittest.mock.patch.object(ccs, "load_settings", return_value=dict(ccs.DEFAULT_SETTINGS)), \
+                unittest.mock.patch.object(ccs, "save_settings") as save:
+            result = ccs.CentauriCanvasSetup()._handle({"command": "test", "host": "127.0.0.1", "access_code": ""})
+        self.assertIn("did not answer discovery, so both models were tried", result["error"])
+        self.assertIn("As a Centauri Carbon: The printer at 127.0.0.1:%d refused" % ccs.SDCP_PORT, result["error"])
+        self.assertIn("As a Centauri Carbon 2: The Centauri Carbon 2 at 127.0.0.1 did not answer discovery",
+                      result["error"])
+        save.assert_not_called()
+
     def test_agent_closes_old_cc2_session_before_opening_replacement(self):
         agent = ccs.CentauriCanvasAgent()
         old_connect_started = threading.Event()

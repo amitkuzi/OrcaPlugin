@@ -1034,6 +1034,34 @@ def client_port(model):
     return CC2_MQTT_PORT if model == MODEL_CC2 else SDCP_PORT
 
 
+def connect_client(model, host, mainboard_id="", access_code="", role="agent"):
+    """Connect to the printer at host and return (model, client).
+
+    With no model (the printer was silent to discovery, and UDP replies get lost) try the
+    Centauri Carbon first, which keeps the 0.2 behaviour and its saved MainboardID, then the
+    Centauri Carbon 2, whose client runs discovery again to learn its serial."""
+    if model:
+        client = make_client(model, host, mainboard_id, access_code, role)
+        try:
+            client.connect()
+        except Exception:
+            client.close()
+            raise
+        return model, client
+    errors = []
+    for candidate, candidate_id in ((MODEL_CC, mainboard_id), (MODEL_CC2, "")):
+        client = make_client(candidate, host, candidate_id, access_code, role)
+        try:
+            client.connect()
+            return candidate, client
+        except Exception as error:
+            client.close()
+            errors.append("As a %s: %s" % (MODEL_LABELS[candidate],
+                                           describe_network_error(error, host, client_port(candidate))))
+    raise SdcpError("The printer at %s did not answer discovery, so both models were tried. %s"
+                    % (host, " ".join(errors)))
+
+
 # ============================================================================================
 # OrcaSlicer capabilities
 # ============================================================================================
@@ -1174,20 +1202,20 @@ class CentauriCanvasAgent(_AgentBase):
         while not stop.is_set():
             try:
                 if not model:
-                    # No setup for this host yet: ask the printer. Silent printers keep the
-                    # original Centauri Carbon behaviour.
+                    # No setup for this host yet: ask the printer. A silent probe leaves the model
+                    # open, and connect_client() tries both.
                     found = probe_printer(host)
-                    model = found["model"] if found else MODEL_CC
-                    if found and found["mainboard_id"]:
-                        mainboard_id = found["mainboard_id"]
+                    if found:
+                        model = found["model"]
+                        mainboard_id = found["mainboard_id"] or mainboard_id
                 if stop.is_set():
                     return
                 # A replacement must wait for the old socket to close before reusing its MQTT client ID.
                 with self._session_lock:
                     if stop.is_set():
                         return
-                    with closing(make_client(model, host, mainboard_id, access_code)) as client:
-                        client.connect()
+                    model, client = connect_client(model, host, mainboard_id, access_code)
+                    with closing(client):
                         if stop.is_set():
                             return
                         canvas = client.get_canvas()
@@ -1378,7 +1406,17 @@ class CentauriCanvasSetup(_ScriptBase):
     def on_lifecycle_event(self, event, ctx):
         # Orca cannot start a Script capability for a plugin, and preset edits need the Script
         # worker, so selecting a Centauri preset only points the user to the setup, once per preset
-        # and session. Fires on the UI thread, where reading presets is safe.
+        # and session. Fires on the UI thread, where reading presets is safe. A reminder must never
+        # break preset selection, so any failure is only logged.
+        try:
+            self._remind_setup(event, ctx)
+        except Exception as error:
+            _log("setup reminder failed: %s: %s" % (type(error).__name__, error))
+
+    def _remind_setup(self, event, ctx):
+        # Tab::select_preset() puts the preset type in ctx.msg ("print", "filament", "printer", ...).
+        # An empty msg is let through in case a build leaves it out: the printer_model check
+        # below still ignores anything that is not a Centauri printer preset.
         if orca is None or event != orca.LifecycleEvent.PresetSelected or getattr(ctx, "msg", "") not in ("", "printer"):
             return
         preset = self._current_printer_preset()
@@ -1509,10 +1547,11 @@ class CentauriCanvasSetup(_ScriptBase):
                 model, mainboard_id = found["model"], found["mainboard_id"]
             else:
                 model, mainboard_id = stored_identity(load_settings(), host)
-                model = model or MODEL_CC
-            client = make_client(model, host, mainboard_id, message.get("access_code"), role="setup")
             try:
-                client.connect()
+                model, client = connect_client(model, host, mainboard_id, message.get("access_code"), role="setup")
+            except Exception as error:
+                return {"error": describe_network_error(error, host, client_port(model))}
+            try:
                 canvas = client.get_canvas()
             except Exception as error:
                 return {"error": describe_network_error(error, host, client_port(model))}

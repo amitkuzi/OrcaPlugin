@@ -163,6 +163,18 @@ class CandidateContract(unittest.TestCase):
         self.assertIn(ccs.SETUP_NAME, text)
         fake_orca.host.preset.printer.begin_update.assert_not_called()
 
+    def test_a_failing_setup_reminder_never_reaches_orca(self):
+        from unittest.mock import Mock
+        fake_orca = Mock()
+        fake_orca.LifecycleEvent.PresetSelected = "PresetSelected"
+        preset = fake_orca.host.preset_bundle.return_value.current_printer_preset.return_value
+        preset.name = "CC2"
+        preset.config_value.side_effect = {"printer_model": "Elegoo Centauri Carbon 2", "printer_agent": ""}.get
+        fake_orca.host.ui.push_notification.side_effect = AttributeError("no push_notification in this build")
+        with patch.object(ccs, "orca", fake_orca), patch.object(ccs, "_log") as log:
+            ccs.CentauriCanvasSetup().on_lifecycle_event("PresetSelected", SimpleNamespace(msg="printer"))
+        self.assertIn("setup reminder failed: AttributeError", log.call_args.args[0])
+
     def test_handshake_requires_accept_and_closes_failed_connection(self):
         class MissingAccept:
             closed = False
