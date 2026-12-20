@@ -10,6 +10,7 @@ test enforces it).
 - Fix [#6](https://github.com/amitkuzi/OrcaPlugin/issues/6): the non-Carbon **Elegoo Centauri** and **Elegoo Centauri 2** presets are accepted. They use the Centauri Carbon and Centauri Carbon 2 protocols, and the agent reports the preset's own model (`Elegoo-C`, `Elegoo-C2`), so Orca does not offer to switch the preset.
 - A printer that misses the discovery probe is no longer assumed to be a Centauri Carbon. The agent and **Test & preview** try the Centauri Carbon (keeping a saved 0.2.0 MainboardID), then the Centauri Carbon 2, and report why each failed.
 - The setup reminder shown on preset selection can no longer raise into OrcaSlicer's event dispatch; a failure is only logged.
+- `scripts/build_release.py --target windows-arm64` builds a Windows ARM64 *validation candidate* ZIP (same plugin file, plus `WINDOWS-ARM64.md`); it is not yet validated on native ARM64.
 
 ## 0.3.1 prerelease – 2026-11-29
 
