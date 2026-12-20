@@ -51,9 +51,7 @@ def constants(path):
     return meta["tool"]["orcaslicer"]["plugin"], vals
 
 
-def build(out, target="generic"):
-    if target not in {"generic", "windows-arm64"}:
-        raise ValueError(f"Unknown target: {target}")
+def build(out=None):
     main, vals = constants(SOURCES[PLUGIN])
     smoke_path = ROOT / "tests" / SMOKE
     smoke, fixture = constants(smoke_path)
@@ -72,6 +70,8 @@ def build(out, target="generic"):
     )
     if not all(required):
         raise ValueError("Release metadata, package identities or changelog disagree")
+    if out is None:
+        out = ROOT / "dist" / f"prerelease-{version}"
     files = {name: source_bytes(path) for name,path in SOURCES.items()}
     if files["LICENSE"] != SOURCES["LICENSE"].read_bytes() or sha(files["LICENSE"]) != LICENSE_SHA256:
         raise ValueError("AGPL text does not match the verified upstream file byte-for-byte")
@@ -121,7 +121,4 @@ def build(out, target="generic"):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description="Build and verify the approved CentauriSync prerelease assets, without publishing.")
     parser.add_argument("--out",type=Path)
-    parser.add_argument("--target", choices=("generic", "windows-arm64"), default="generic")
-    args = parser.parse_args()
-    default_folder = "prerelease-0.2.0" if args.target == "generic" else "windows-arm64-candidate"
-    print("Built + verified:", build(args.out or ROOT / "dist" / default_folder, args.target))
+    print("Built + verified:", build(parser.parse_args().out))

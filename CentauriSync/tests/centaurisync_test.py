@@ -6,7 +6,7 @@
 # name = "CentauriSync Test (offline only)"
 # description = "Checks the isolated OrcaSlicer plugin UI/message bridge with synthetic tray data."
 # author = "amitkuzi"
-# version = "0.2.0"
+# version = "0.3.1"
 # homepage = "https://amitkuzi.github.io/"
 # ///
 # SPDX-License-Identifier: AGPL-3.0-only
@@ -19,8 +19,8 @@ try:
 except ImportError:
     orca = None
 
-VERSION = "0.2.0"
-RELEASE_DATE = "2026-11-21"
+VERSION = "0.3.1"
+RELEASE_DATE = "2026-11-29"
 _FIXTURE = (
     {"slot": "A1", "material": "PLA", "color": "#1A2B3C"},
     {"slot": "A2", "material": "PETG", "color": "#FF0000"},
