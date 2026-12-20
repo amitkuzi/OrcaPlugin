@@ -25,7 +25,8 @@ Do not use the ZIP in Orca's file picker.
 - Pass the separate UI probe, install and enable the production plugin, restart
   Orca, and verify the intended plugin remains enabled.
 - Follow TEST-PLAN.md for permissions, safe failure cases, upgrade preservation
-  and rollback. Verify Centauri Carbon 2 remains unsupported.
+  and rollback. Record which printer model (Centauri Carbon, Centauri Carbon 2,
+  ...) each hardware check used.
 - On a supported idle first-generation Centauri Carbon with CANVAS, record
   firmware, match filament types and colors and empty trays against the
   printer, verify native Sync filaments, and repeat after disconnect/reconnect.
