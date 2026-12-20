@@ -51,7 +51,12 @@ def constants(path):
     return meta["tool"]["orcaslicer"]["plugin"], vals
 
 
-def build(out=None):
+TARGETS = ("generic", "windows-arm64")
+
+
+def build(out=None, target="generic"):
+    if target not in TARGETS:
+        raise ValueError(f"Unknown target: {target}")
     main, vals = constants(SOURCES[PLUGIN])
     smoke_path = ROOT / "tests" / SMOKE
     smoke, fixture = constants(smoke_path)
@@ -71,7 +76,8 @@ def build(out=None):
     if not all(required):
         raise ValueError("Release metadata, package identities or changelog disagree")
     if out is None:
-        out = ROOT / "dist" / f"prerelease-{version}"
+        folder = f"prerelease-{version}" if target == "generic" else f"windows-arm64-candidate-{version}"
+        out = ROOT / "dist" / folder
     files = {name: source_bytes(path) for name,path in SOURCES.items()}
     if files["LICENSE"] != SOURCES["LICENSE"].read_bytes() or sha(files["LICENSE"]) != LICENSE_SHA256:
         raise ValueError("AGPL text does not match the verified upstream file byte-for-byte")
@@ -82,9 +88,21 @@ def build(out=None):
                 "orca_slicer_ui_validated": False, "plugin_id": main["id"],
                 "printer_agent_id": vals["AGENT_ID"], "installable_filename": PLUGIN,
                 "zip_payload_sha256": {name: sha(data) for name,data in sorted(files.items())}}
+    suffix = "prerelease"
+    if target == "windows-arm64":
+        guide = "WINDOWS-ARM64.md"
+        files[guide] = source_bytes(ROOT / guide)
+        manifest.update({
+            "target_platform": "windows-arm64",
+            "architecture_specific_binary": False,
+            "distribution_status": "validation-candidate",
+            "native_arm64_verified": False,
+            "zip_payload_sha256": {name: sha(data) for name, data in sorted(files.items())},
+        })
+        suffix = "windows-arm64-validation-candidate"
     files["release.json"] = (json.dumps(manifest,indent=2,sort_keys=True)+"\n").encode()
     out.mkdir(parents=True,exist_ok=True)
-    package = out / f"CentauriSync-v{version}-prerelease.zip"
+    package = out / f"CentauriSync-v{version}-{suffix}.zip"
     with zipfile.ZipFile(package,"w") as z:
         for name,data in sorted(files.items()):
             info=zipfile.ZipInfo(name,(when.year,when.month,when.day,0,0,0))
@@ -109,4 +127,6 @@ def build(out=None):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description="Build and verify the approved CentauriSync prerelease assets, without publishing.")
     parser.add_argument("--out",type=Path)
-    print("Built + verified:", build(parser.parse_args().out))
+    parser.add_argument("--target",choices=TARGETS,default="generic")
+    args=parser.parse_args()
+    print("Built + verified:", build(args.out, args.target))

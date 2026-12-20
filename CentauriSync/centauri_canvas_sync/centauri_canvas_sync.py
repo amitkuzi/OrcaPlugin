@@ -4,9 +4,9 @@
 # [tool.orcaslicer.plugin]
 # id = "centauri-canvas-sync"
 # name = "CentauriSync"
-# description = "Syncs the filament types and colours loaded in an Elegoo Centauri Carbon or Centauri Carbon 2 CANVAS unit into OrcaSlicer's filament slots (native Sync button)."
+# description = "Syncs the filament types and colours loaded in an Elegoo Centauri Carbon, Centauri Carbon 2, Centauri or Centauri 2 CANVAS unit into OrcaSlicer's filament slots (native Sync button)."
 # author = "amitkuzi"
-# version = "0.3.1"
+# version = "0.3.2"
 # homepage = "https://amitkuzi.github.io/"
 # ///
 # SPDX-License-Identifier: AGPL-3.0-only
@@ -21,6 +21,7 @@ Two capabilities ship in this plugin:
   colours. A Centauri Carbon speaks SDCP v1 (WebSocket ``ws://<ip>:3030/websocket``, command
   324); a Centauri Carbon 2 speaks JSON-RPC over MQTT (``<ip>:1883``, user ``elegoo``, the
   printer's access code as password, method 2005). The model is detected over UDP discovery.
+  The non-Carbon Centauri and Centauri 2 speak the same protocols as their Carbon siblings.
 * ``CentauriCanvasSetup`` - a script with a small window: find/test the printer, preview what
   will be synced, and configure the active printer preset (agent + IP) in one click.
 
@@ -51,8 +52,8 @@ except ImportError:  # pragma: no cover - exercised only outside OrcaSlicer
 # Canonical version source. The PEP 723 header above must carry the same version string; the
 # unit tests check that the two agree.
 # --------------------------------------------------------------------------------------------
-PLUGIN_VERSION = "0.3.1"
-RELEASE_DATE = "2026-11-29"
+PLUGIN_VERSION = "0.3.2"
+RELEASE_DATE = "2026-12-20"
 RELEASE_STATUS = "prerelease"
 AUTHOR_URL = "https://amitkuzi.github.io/"
 
@@ -67,8 +68,18 @@ MODEL_LABELS = {MODEL_CC: "Centauri Carbon", MODEL_CC2: "Centauri Carbon 2"}
 # offer to switch the printer preset, so the type must follow the actual printer.
 PRINTER_TYPES = {MODEL_CC: "Elegoo-CC", MODEL_CC2: "Elegoo-CC2"}
 DEFAULT_PRINTER_TYPE = PRINTER_TYPES[MODEL_CC]
-# printer_model of the supported Orca presets (casefolded) -> model.
-PRESET_MODELS = {"elegoo centauri carbon": MODEL_CC, "elegoo centauri carbon 2": MODEL_CC2}
+# printer_model of the supported Orca presets (casefolded) -> (protocol model, vendor model_id).
+# The Centauri and Centauri 2 are the non-Carbon variants: same firmware protocol as the Centauri
+# Carbon and Centauri Carbon 2, but their own model_id, which the agent must report back.
+PRESET_PRINTERS = {
+    "elegoo centauri": (MODEL_CC, "Elegoo-C"),
+    "elegoo centauri carbon": (MODEL_CC, "Elegoo-CC"),
+    "elegoo centauri 2": (MODEL_CC2, "Elegoo-C2"),
+    "elegoo centauri carbon 2": (MODEL_CC2, "Elegoo-CC2"),
+}
+PRESET_MODELS = {name: model for name, (model, _type) in PRESET_PRINTERS.items()}
+# vendor model_id -> protocol model, for a printer type remembered by setup.
+PRINTER_TYPE_MODELS = {printer_type: model for model, printer_type in PRESET_PRINTERS.values()}
 
 # Centauri Carbon: SDCP v1 over WebSocket.
 SDCP_PORT = 3030
@@ -161,6 +172,8 @@ DEFAULT_SETTINGS = {
     "host": "",
     "model": "",
     "mainboard_id": "",
+    "printer_type": "",
+    "access_code": "",
     "poll_seconds": 3.0,
 }
 
@@ -301,12 +314,29 @@ def new_cc2_client_id() -> str:
     return "0cli" + os.urandom(3).hex()
 
 
+def _is_stored_host(settings, host) -> bool:
+    return bool(host) and parse_host(settings.get("host")).casefold() == host.casefold()
+
+
 def stored_identity(settings, host):
     """(model, mainboard_id) remembered for this host, or ('', '') for any other printer."""
-    if not host or parse_host(settings.get("host")).casefold() != host.casefold():
+    if not _is_stored_host(settings, host):
         return "", ""
     model = settings.get("model")
     return (model if model in MODEL_LABELS else ""), str(settings.get("mainboard_id") or "")
+
+
+def stored_access_code(settings, host) -> str:
+    """The CC2 access code that setup confirmed for this host, or '' for any other printer."""
+    return effective_access_code(settings.get("access_code")) if _is_stored_host(settings, host) else ""
+
+
+def printer_type_for(settings, host, model) -> str:
+    """The vendor model_id to report: the one setup took from the preset (a Centauri reports
+    Elegoo-C, a Centauri 2 Elegoo-C2) when it belongs to this host and protocol, else the
+    Carbon type of the detected protocol."""
+    printer_type = str(settings.get("printer_type") or "") if _is_stored_host(settings, host) else ""
+    return printer_type if PRINTER_TYPE_MODELS.get(printer_type) == model else PRINTER_TYPES[model]
 
 
 def canvas_to_trays(canvas_result, overrides=None):
@@ -485,6 +515,10 @@ def load_overrides():
 
 class SdcpError(Exception):
     """A failure with a user-readable message."""
+
+
+class AccessCodeRejected(SdcpError):
+    """The CC2 MQTT broker refused the access code (CONNACK 4 or 5)."""
 
 
 class PrinterClosedConnection(SdcpError):
@@ -688,8 +722,8 @@ class MqttClient(_BoundedStream):
             if kind != self.CONNACK or len(body) != 2:
                 raise SdcpError(f"The device at {host}:{port} is not an MQTT broker.")
             if body[1] in (4, 5):
-                raise SdcpError("The printer rejected the access code. Enter the access code shown on the "
-                                "Centauri Carbon 2 screen (its LAN settings), then try again.")
+                raise AccessCodeRejected("The printer rejected the access code. Enter the access code shown "
+                                         "on the printer screen (its LAN settings), then try again.")
             if body[1]:
                 raise SdcpError(f"The printer refused the MQTT connection (CONNACK code {body[1]}).")
         except BaseException:
@@ -915,9 +949,12 @@ class Cc2Client:
     The printer only answers registered clients and caps how many there are, so reuse one
     client_id per role (see CC2_CLIENT_IDS) instead of registering a new one per connection."""
 
-    def __init__(self, host, access_code="", serial="", client_id="", timeout=5.0):
+    def __init__(self, host, access_code="", serial="", client_id="", timeout=5.0, fallback_codes=()):
         self.host = parse_host(host)
         self.access_code = effective_access_code(access_code) or CC2_DEFAULT_ACCESS_CODE
+        # Tried in order only when the broker rejects the previous code (see access_code_candidates).
+        fallbacks = [code for code in map(effective_access_code, fallback_codes) if code]
+        self._access_codes = list(dict.fromkeys([self.access_code] + fallbacks))
         self.serial = serial or ""
         self.client_id = client_id or new_cc2_client_id()
         self.timeout = timeout
@@ -946,8 +983,7 @@ class Cc2Client:
                                 f"{CC2_DISCOVERY_PORT}). Check that it is on and that the IP address is correct.")
             self.serial = replies[0]["mainboard_id"]
             self.printer_name = replies[0]["name"]
-        self.mqtt = MqttClient(self.host, CC2_MQTT_PORT, self.client_id, CC2_MQTT_USER, self.access_code,
-                               timeout=self.timeout)
+        self.mqtt = self._open_mqtt()
         self.mqtt.subscribe(self._topic("register_response"))
         self.mqtt.subscribe(self._topic("api_response"))
         self.mqtt.publish("elegoo/%s/api_register" % self.serial,
@@ -960,6 +996,29 @@ class Cc2Client:
                             "other apps or Orca device tabs connected to it, then try again.")
         if error not in ("ok", "already registered"):
             raise SdcpError("The Centauri Carbon 2 refused this client (%s)." % (error or "no reason given"))
+
+    def _open_mqtt(self):
+        """Log in to the broker with the first access code it accepts; remember that code."""
+        for index, code in enumerate(self._access_codes):
+            try:
+                mqtt = MqttClient(self.host, CC2_MQTT_PORT, self.client_id, CC2_MQTT_USER, code,
+                                  timeout=self.timeout)
+            except AccessCodeRejected:
+                if index + 1 < len(self._access_codes):
+                    continue
+                if len(self._access_codes) == 1:
+                    raise
+                raise AccessCodeRejected(
+                    "The printer rejected the access code from the printer preset and every fallback "
+                    "CentauriSync tried (the code of the last successful 'Test & preview' and the default %s). "
+                    "Open 'Centauri CANVAS setup', enter the access code shown on the printer screen (its LAN "
+                    "settings), press 'Test & preview', then 'Use this printer in the current printer preset', "
+                    "save the preset and sync again." % CC2_DEFAULT_ACCESS_CODE) from None
+            if index:
+                _log("the printer preset's access code was rejected; fallback code %d was accepted" % index)
+            self.access_code = code
+            return mqtt
+        raise SdcpError("No access code to try.")  # unreachable: _access_codes is never empty
 
     def _wait(self, topic, matches, timeout, what):
         deadline = time.monotonic() + timeout
@@ -1024,14 +1083,44 @@ def probe_printer(host):
     return replies[0] if replies else None
 
 
-def make_client(model, host, mainboard_id="", access_code="", role="agent"):
+def make_client(model, host, mainboard_id="", access_code="", role="agent", fallback_codes=()):
     if model == MODEL_CC2:
-        return Cc2Client(host, access_code, serial=mainboard_id, client_id=CC2_CLIENT_IDS[role])
+        return Cc2Client(host, access_code, serial=mainboard_id, client_id=CC2_CLIENT_IDS[role],
+                         fallback_codes=fallback_codes)
     return SdcpClient(host, mainboard_id)
 
 
 def client_port(model):
     return CC2_MQTT_PORT if model == MODEL_CC2 else SDCP_PORT
+
+
+def connect_client(model, host, mainboard_id="", access_code="", role="agent", fallback_codes=()):
+    """Connect to the printer at host and return (model, client).
+
+    With no model (the printer was silent to discovery, and UDP replies get lost) try the
+    Centauri Carbon first, which keeps the 0.2 behaviour and its saved MainboardID, then the
+    Centauri Carbon 2, whose client runs discovery again to learn its serial. A Centauri Carbon 2
+    tries fallback_codes in order when it rejects access_code."""
+    if model:
+        client = make_client(model, host, mainboard_id, access_code, role, fallback_codes)
+        try:
+            client.connect()
+        except Exception:
+            client.close()
+            raise
+        return model, client
+    errors = []
+    for candidate, candidate_id in ((MODEL_CC, mainboard_id), (MODEL_CC2, "")):
+        client = make_client(candidate, host, candidate_id, access_code, role, fallback_codes)
+        try:
+            client.connect()
+            return candidate, client
+        except Exception as error:
+            client.close()
+            errors.append("As a %s: %s" % (MODEL_LABELS[candidate],
+                                           describe_network_error(error, host, client_port(candidate))))
+    raise SdcpError("The printer at %s did not answer discovery, so both models were tried. %s"
+                    % (host, " ".join(errors)))
 
 
 # ============================================================================================
@@ -1132,7 +1221,9 @@ class CentauriCanvasAgent(_AgentBase):
             self.last_error = "No printer IP address: set it in the printer preset (Hostname/IP) or run 'Centauri CANVAS setup'."
             self._emit_connect(CONNECT_FAILED, dev_id, self.last_error)
             return NETWORK_FAILURE
-        # The preset's printhost_apikey arrives as the password; a CC2 uses it as its access code.
+        # The device's stored access code arrives as the password; a CC2 uses it. Orca fills it from
+        # the preset's printhost_apikey only when it first creates the device (and with 88888888 when
+        # the key is empty), and never refreshes it for this agent, so it can be stale.
         access_code = effective_access_code(getattr(params, "password", ""))
         with self._lock:
             self._stop.set()
@@ -1169,25 +1260,28 @@ class CentauriCanvasAgent(_AgentBase):
         # Below the CC2 broker's 60 s MQTT keepalive: every poll is traffic that keeps it open.
         poll = min(30.0, max(1.0, float(settings.get("poll_seconds") or 3.0)))
         model, mainboard_id = stored_identity(settings, host)
+        # Orca can hand over a stale code (see access_code above): fall back to the one setup confirmed.
+        fallback_codes = (stored_access_code(settings, host), CC2_DEFAULT_ACCESS_CODE)
         connected_once = False
         failures = 0
         while not stop.is_set():
             try:
                 if not model:
-                    # No setup for this host yet: ask the printer. Silent printers keep the
-                    # original Centauri Carbon behaviour.
+                    # No setup for this host yet: ask the printer. A silent probe leaves the model
+                    # open, and connect_client() tries both.
                     found = probe_printer(host)
-                    model = found["model"] if found else MODEL_CC
-                    if found and found["mainboard_id"]:
-                        mainboard_id = found["mainboard_id"]
+                    if found:
+                        model = found["model"]
+                        mainboard_id = found["mainboard_id"] or mainboard_id
                 if stop.is_set():
                     return
                 # A replacement must wait for the old socket to close before reusing its MQTT client ID.
                 with self._session_lock:
                     if stop.is_set():
                         return
-                    with closing(make_client(model, host, mainboard_id, access_code)) as client:
-                        client.connect()
+                    model, client = connect_client(model, host, mainboard_id, access_code,
+                                                   fallback_codes=fallback_codes)
+                    with closing(client):
                         if stop.is_set():
                             return
                         canvas = client.get_canvas()
@@ -1201,7 +1295,7 @@ class CentauriCanvasAgent(_AgentBase):
                         failures = 0
                         self.last_error = ""
                         while not stop.is_set():
-                            self._publish(dev_id, canvas, PRINTER_TYPES[model])
+                            self._publish(dev_id, canvas, printer_type_for(settings, host, model))
                             wake.wait(poll)
                             wake.clear()
                             if stop.is_set():
@@ -1313,12 +1407,12 @@ ol{margin:0;padding-left:18px}
 <header><h1>CentauriSync</h1><span class="ver" id="ver"></span></header>
 <main>
 <div class="row"><label for="host">Printer IP</label><input id="host" placeholder="192.168.1.12"><button id="find">Find printer</button><button id="test" class="primary">Test &amp; preview</button></div>
-<div class="row"><label for="code">Access code</label><input id="code" autocomplete="off" spellcheck="false" placeholder="123456"><span class="small muted">Centauri Carbon 2 only: the LAN access code from the printer screen.</span></div>
+<div class="row"><label for="code">Access code</label><input id="code" autocomplete="off" spellcheck="false" placeholder="123456"><span class="small muted">Centauri Carbon 2 and Centauri 2 only: the LAN access code from the printer screen.</span></div>
 <div id="msg" class="msg">Enter the printer's IP address (printer screen: Settings → Network), or press "Find printer".</div>
 <div id="trays"></div>
 <div class="row"><button id="setup" class="primary">Use this printer in the current printer preset</button><span class="small muted" id="preset"></span></div>
 <div class="small muted"><ol>
-<li>Select an "Elegoo Centauri Carbon" or "Elegoo Centauri Carbon 2" printer preset in OrcaSlicer.</li>
+<li>Select an "Elegoo Centauri Carbon", "Elegoo Centauri Carbon 2", "Elegoo Centauri" or "Elegoo Centauri 2" printer preset in OrcaSlicer.</li>
 <li>Press the button above: it sets Printer Agent = "Elegoo Centauri Carbon (CANVAS sync)" and the printer IP, then save the printer preset.</li>
 <li>Click the Sync filaments button (↻) next to "Filament" in the sidebar.</li></ol></div>
 <p class="small">By Amit Kuzi · <a href="__CENTauri_AUTHOR_URL__" target="_blank" rel="noopener noreferrer">Author website</a></p>
@@ -1356,11 +1450,11 @@ SETUP_NAME = "Centauri CANVAS setup"
 
 def setup_hint(printer_model, printer_agent) -> str:
     """Notification text for a Centauri preset that does not use the CANVAS agent yet, else ''."""
-    model = PRESET_MODELS.get(str(printer_model or "").strip().casefold())
-    if model is None or str(printer_agent or "") == AGENT_ID:
+    printer_model = str(printer_model or "").strip()
+    if printer_model.casefold() not in PRESET_MODELS or str(printer_agent or "") == AGENT_ID:
         return ""
-    return ("CentauriSync: this Elegoo %s printer preset does not sync CANVAS filaments yet. Run '%s' "
-            "(Speed Dial or the Plugins menu) to connect it." % (MODEL_LABELS[model], SETUP_NAME))
+    return ("CentauriSync: this %s printer preset does not sync CANVAS filaments yet. Run '%s' "
+            "(Speed Dial or the Plugins menu) to connect it." % (printer_model, SETUP_NAME))
 
 
 class CentauriCanvasSetup(_ScriptBase):
@@ -1378,7 +1472,17 @@ class CentauriCanvasSetup(_ScriptBase):
     def on_lifecycle_event(self, event, ctx):
         # Orca cannot start a Script capability for a plugin, and preset edits need the Script
         # worker, so selecting a Centauri preset only points the user to the setup, once per preset
-        # and session. Fires on the UI thread, where reading presets is safe.
+        # and session. Fires on the UI thread, where reading presets is safe. A reminder must never
+        # break preset selection, so any failure is only logged.
+        try:
+            self._remind_setup(event, ctx)
+        except Exception as error:
+            _log("setup reminder failed: %s: %s" % (type(error).__name__, error))
+
+    def _remind_setup(self, event, ctx):
+        # Tab::select_preset() puts the preset type in ctx.msg ("print", "filament", "printer", ...).
+        # An empty msg is let through in case a build leaves it out: the printer_model check
+        # below still ignores anything that is not a Centauri printer preset.
         if orca is None or event != orca.LifecycleEvent.PresetSelected or getattr(ctx, "msg", "") not in ("", "printer"):
             return
         preset = self._current_printer_preset()
@@ -1407,8 +1511,8 @@ class CentauriCanvasSetup(_ScriptBase):
                 try:
                     reply = self._handle(message)
                 except Exception as error:
-                    reply = {"error": "Changing the printer preset failed (%s: %s). Select an 'Elegoo Centauri "
-                                      "Carbon' or 'Elegoo Centauri Carbon 2' printer preset and try again."
+                    reply = {"error": "Changing the printer preset failed (%s: %s). Select an Elegoo Centauri "
+                                      "Carbon, Centauri Carbon 2, Centauri or Centauri 2 printer preset and try again."
                                       % (type(error).__name__, error)}
                 self._post(reply)
         except Exception as error:
@@ -1509,16 +1613,21 @@ class CentauriCanvasSetup(_ScriptBase):
                 model, mainboard_id = found["model"], found["mainboard_id"]
             else:
                 model, mainboard_id = stored_identity(load_settings(), host)
-                model = model or MODEL_CC
-            client = make_client(model, host, mainboard_id, message.get("access_code"), role="setup")
             try:
-                client.connect()
+                model, client = connect_client(model, host, mainboard_id, message.get("access_code"), role="setup")
+            except Exception as error:
+                return {"error": describe_network_error(error, host, client_port(model))}
+            try:
                 canvas = client.get_canvas()
             except Exception as error:
                 return {"error": describe_network_error(error, host, client_port(model))}
             finally:
                 client.close()
-            save_settings({**load_settings(), "host": host, "model": model, "mainboard_id": client.mainboard_id})
+            confirmed = {"host": host, "model": model, "mainboard_id": client.mainboard_id}
+            if model == MODEL_CC2:
+                # The agent's fallback when Orca hands it a stale access code.
+                confirmed["access_code"] = client.access_code
+            save_settings({**load_settings(), **confirmed})
             trays = canvas_to_trays(canvas, load_overrides())
             for tray in trays:
                 tray["match"] = _match_label(tray) if tray["present"] else ""
@@ -1533,11 +1642,11 @@ class CentauriCanvasSetup(_ScriptBase):
             if not host:
                 return {"error": "Enter the printer's IP address first, then press the button again."}
             preset_model = str(message.get("preset_model") or "")
-            model = PRESET_MODELS.get(preset_model.strip().casefold())
+            model, printer_type = PRESET_PRINTERS.get(preset_model.strip().casefold(), (None, ""))
             if model is None:
-                return {"error": "The selected printer preset is '%s', not an Elegoo Centauri Carbon or Centauri "
-                                 "Carbon 2. Select one of those printer presets, then press the button again."
-                                 % (preset_model or "unknown")}
+                return {"error": "The selected printer preset is '%s', not an Elegoo Centauri, Centauri 2, "
+                                 "Centauri Carbon or Centauri Carbon 2. Select one of those printer presets, then "
+                                 "press the button again." % (preset_model or "unknown")}
             settings = load_settings()
             known_model, mainboard_id = stored_identity(settings, host)
             if known_model and known_model != model:
@@ -1555,7 +1664,10 @@ class CentauriCanvasSetup(_ScriptBase):
                 # Orca hands printhost_apikey to the agent; ElegooLink uploads use the same code.
                 transaction.set("printhost_apikey", access_code or CC2_DEFAULT_ACCESS_CODE)
             result = transaction.commit()
-            save_settings({**settings, "host": host, "model": model, "mainboard_id": mainboard_id})
+            confirmed = {"host": host, "model": model, "mainboard_id": mainboard_id, "printer_type": printer_type}
+            if model == MODEL_CC2:
+                confirmed["access_code"] = access_code or CC2_DEFAULT_ACCESS_CODE
+            save_settings({**settings, **confirmed})
             return {"message": "Printer preset '%s' now uses the CANVAS sync agent with IP %s.%s Save the "
                                "printer preset, then click the Sync filaments button next to 'Filament'."
                                % (result.target_name, host, " It is unsaved:" if result.dirty else ""),

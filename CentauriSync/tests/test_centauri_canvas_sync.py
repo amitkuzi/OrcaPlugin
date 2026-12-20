@@ -544,6 +544,43 @@ class Cc2AgainstMock(unittest.TestCase):
             client.connect()
         client.close()
 
+    def test_stale_preset_code_falls_back_to_the_confirmed_code(self):
+        # Issue #5: Orca hands the agent the code it first stored for the device, not the preset's.
+        client = ccs.Cc2Client("127.0.0.1", "STALE1", serial=MockCc2Printer.SERIAL,
+                               fallback_codes=("TEST42", ccs.CC2_DEFAULT_ACCESS_CODE))
+        try:
+            client.connect()
+            self.assertEqual(client.access_code, "TEST42")
+        finally:
+            client.close()
+        self.assertEqual([c[2] for c in self.printer.connects], ["STALE1", "TEST42"])
+
+    def test_all_rejected_codes_explain_the_next_step(self):
+        client = ccs.Cc2Client("127.0.0.1", "STALE1", serial=MockCc2Printer.SERIAL,
+                               fallback_codes=("STALE1", "", ccs.CC2_DEFAULT_ACCESS_CODE))
+        with self.assertRaisesRegex(ccs.AccessCodeRejected, "every fallback.*Test & preview"):
+            client.connect()
+        client.close()
+        self.assertEqual([c[2] for c in self.printer.connects], ["STALE1", ccs.CC2_DEFAULT_ACCESS_CODE])
+
+    def test_agent_uses_the_code_confirmed_by_setup_when_orca_passes_a_stale_one(self):
+        settings = dict(ccs.DEFAULT_SETTINGS, host="127.0.0.1", model=ccs.MODEL_CC2,
+                        mainboard_id=MockCc2Printer.SERIAL, access_code="TEST42", printer_type="Elegoo-C2")
+        agent = ccs.CentauriCanvasAgent()
+        got = threading.Event()
+        events, messages = [], []
+        agent.set_on_local_connect_fn(lambda s, d, m: events.append((s, d, m)))
+        agent.set_on_local_message_fn(lambda d, m: (messages.append(json.loads(m)), got.set()))
+        with unittest.mock.patch.object(ccs, "load_settings", return_value=settings), \
+                unittest.mock.patch.object(ccs, "load_overrides", return_value={}):
+            try:
+                agent.connect_printer(SimpleNamespace(host="127.0.0.1", dev_id="d", password="88888888"))
+                self.assertTrue(got.wait(10), agent.last_error)
+            finally:
+                agent.disconnect_printer()
+        self.assertEqual(events[0][0], ccs.CONNECT_OK)
+        self.assertEqual(messages[0]["print"]["printer_type"], "Elegoo-C2")
+
     def test_client_limit_is_explained(self):
         self.printer.register_error = "too many clients"
         client = ccs.Cc2Client("127.0.0.1", "TEST42", serial=MockCc2Printer.SERIAL)
@@ -584,6 +621,43 @@ class Cc2AgainstMock(unittest.TestCase):
             time.sleep(0.05)
         self.assertTrue(any(m["print"]["ams"]["ams"][0]["tray"][0]["tray_color"] == "00FF00FF" for m in messages[before:]))
         agent.disconnect_printer()
+
+    def _closed_sdcp_port(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        patcher = unittest.mock.patch.object(ccs, "SDCP_PORT", port)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_agent_finds_cc2_when_the_first_discovery_reply_is_lost(self):
+        self._closed_sdcp_port()
+        reply = self.discover.return_value
+        self.discover.return_value = None
+        self.discover.side_effect = [[], reply, reply]  # probe lost; the SDCP and CC2 clients look again
+        agent = ccs.CentauriCanvasAgent()
+        got = threading.Event()
+        events, messages = [], []
+        agent.set_on_local_connect_fn(lambda s, d, m: events.append(s))
+        agent.set_on_local_message_fn(lambda dev, text: (messages.append(json.loads(text)), got.set()))
+        with unittest.mock.patch.object(ccs, "load_settings", return_value=dict(ccs.DEFAULT_SETTINGS)):
+            agent.connect_printer(SimpleNamespace(dev_id="cc2", host="127.0.0.1", password="TEST42"))
+            self.addCleanup(agent.disconnect_printer)
+            self.assertTrue(got.wait(10), "no push_status received")
+        self.assertEqual(events[0], ccs.CONNECT_OK)
+        self.assertEqual(messages[0]["print"]["printer_type"], "Elegoo-CC2")
+
+    def test_setup_test_explains_both_models_when_nothing_answers(self):
+        self._closed_sdcp_port()
+        self.discover.return_value = []
+        with unittest.mock.patch.object(ccs, "load_settings", return_value=dict(ccs.DEFAULT_SETTINGS)), \
+                unittest.mock.patch.object(ccs, "save_settings") as save:
+            result = ccs.CentauriCanvasSetup()._handle({"command": "test", "host": "127.0.0.1", "access_code": ""})
+        self.assertIn("did not answer discovery, so both models were tried", result["error"])
+        self.assertIn("As a Centauri Carbon: The printer at 127.0.0.1:%d refused" % ccs.SDCP_PORT, result["error"])
+        self.assertIn("As a Centauri Carbon 2: The Centauri Carbon 2 at 127.0.0.1 did not answer discovery",
+                      result["error"])
+        save.assert_not_called()
 
     def test_agent_closes_old_cc2_session_before_opening_replacement(self):
         agent = ccs.CentauriCanvasAgent()

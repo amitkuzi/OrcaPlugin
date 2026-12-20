@@ -109,6 +109,45 @@ class CandidateContract(unittest.TestCase):
         saved = save.call_args.args[0]
         self.assertEqual((saved["host"], saved["model"], saved["mainboard_id"]), ("127.0.0.1", ccs.MODEL_CC2, ""))
 
+    def test_centauri_2_preset_is_accepted_as_a_cc2(self):
+        # Issue #6: the non-Carbon Centauri 2 (model_id Elegoo-C2) speaks the CC2 protocol.
+        from unittest.mock import Mock
+        fake_orca = Mock()
+        transaction = fake_orca.host.preset.printer.begin_update.return_value
+        transaction.commit.return_value = SimpleNamespace(target_name="C2",dirty=False)
+        with patch.object(ccs, "orca", fake_orca), patch.object(ccs, "load_settings", return_value=dict(ccs.DEFAULT_SETTINGS)), \
+                patch.object(ccs, "save_settings") as save:
+            result = ccs.CentauriCanvasSetup()._handle(
+                {"command":"setup","host":"10.0.0.18","preset_model":"Elegoo Centauri 2",
+                 "access_code":"FQqcK0","previous_access_code":"","previous_print_host":""})
+        self.assertIn("message", result)
+        transaction.set.assert_any_call("printhost_apikey", "FQqcK0")
+        saved = save.call_args.args[0]
+        self.assertEqual((saved["model"], saved["printer_type"], saved["access_code"]),
+                         (ccs.MODEL_CC2, "Elegoo-C2", "FQqcK0"))
+
+    def test_centauri_preset_is_accepted_as_a_cc(self):
+        from unittest.mock import Mock
+        fake_orca = Mock()
+        fake_orca.host.preset.printer.begin_update.return_value.commit.return_value = SimpleNamespace(target_name="C",dirty=False)
+        with patch.object(ccs, "orca", fake_orca), patch.object(ccs, "load_settings", return_value=dict(ccs.DEFAULT_SETTINGS)), \
+                patch.object(ccs, "save_settings") as save:
+            result = ccs.CentauriCanvasSetup()._handle({"command":"setup","host":"10.0.0.5","preset_model":"Elegoo Centauri"})
+        self.assertIn("message", result)
+        self.assertEqual(save.call_args.args[0]["printer_type"], "Elegoo-C")
+        self.assertNotIn("access_code", {k for k, v in save.call_args.args[0].items() if v})
+
+    def test_printer_type_follows_the_preset_variant_of_the_same_protocol(self):
+        settings = dict(ccs.DEFAULT_SETTINGS, host="10.0.0.18", printer_type="Elegoo-C2")
+        self.assertEqual(ccs.printer_type_for(settings, "10.0.0.18", ccs.MODEL_CC2), "Elegoo-C2")
+        self.assertEqual(ccs.printer_type_for(settings, "10.0.0.18", ccs.MODEL_CC), "Elegoo-CC")
+        self.assertEqual(ccs.printer_type_for(settings, "10.0.0.19", ccs.MODEL_CC2), "Elegoo-CC2")
+
+    def test_stored_access_code_belongs_to_one_host(self):
+        settings = dict(ccs.DEFAULT_SETTINGS, host="10.0.0.18", access_code="FQqcK0")
+        self.assertEqual(ccs.stored_access_code(settings, "10.0.0.18"), "FQqcK0")
+        self.assertEqual(ccs.stored_access_code(settings, "10.0.0.19"), "")
+
     def test_carbon_2_setup_keeps_an_unchanged_access_code(self):
         from unittest.mock import Mock
         fake_orca = Mock()
@@ -138,6 +177,8 @@ class CandidateContract(unittest.TestCase):
         self.assertIn(ccs.SETUP_NAME, ccs.setup_hint("Elegoo Centauri Carbon", "orca"))
         self.assertEqual(ccs.setup_hint("Elegoo Centauri Carbon 2", ccs.AGENT_ID), "")
         self.assertEqual(ccs.setup_hint("Bambu Lab X1 Carbon", ""), "")
+        self.assertIn("Elegoo Centauri 2 printer preset", ccs.setup_hint("Elegoo Centauri 2", ""))
+        self.assertIn("Elegoo Centauri printer preset", ccs.setup_hint("Elegoo Centauri", ""))
 
     def test_selecting_an_unconfigured_centauri_preset_notifies_once(self):
         from unittest.mock import Mock
@@ -162,6 +203,18 @@ class CandidateContract(unittest.TestCase):
         self.assertIs(level, fake_orca.host.ui.NotificationLevel.RegularNotificationLevel)
         self.assertIn(ccs.SETUP_NAME, text)
         fake_orca.host.preset.printer.begin_update.assert_not_called()
+
+    def test_a_failing_setup_reminder_never_reaches_orca(self):
+        from unittest.mock import Mock
+        fake_orca = Mock()
+        fake_orca.LifecycleEvent.PresetSelected = "PresetSelected"
+        preset = fake_orca.host.preset_bundle.return_value.current_printer_preset.return_value
+        preset.name = "CC2"
+        preset.config_value.side_effect = {"printer_model": "Elegoo Centauri Carbon 2", "printer_agent": ""}.get
+        fake_orca.host.ui.push_notification.side_effect = AttributeError("no push_notification in this build")
+        with patch.object(ccs, "orca", fake_orca), patch.object(ccs, "_log") as log:
+            ccs.CentauriCanvasSetup().on_lifecycle_event("PresetSelected", SimpleNamespace(msg="printer"))
+        self.assertIn("setup reminder failed: AttributeError", log.call_args.args[0])
 
     def test_handshake_requires_accept_and_closes_failed_connection(self):
         class MissingAccept:
