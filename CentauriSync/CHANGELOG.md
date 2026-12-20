@@ -4,8 +4,10 @@ Version and date come from `PLUGIN_VERSION` / `RELEASE_DATE` in
 `centauri_canvas_sync/centauri_canvas_sync.py` (the PEP 723 header carries the same version; a unit
 test enforces it).
 
-## Unreleased
+## 0.3.2 prerelease – 2026-12-20
 
+- Fix [#5](https://github.com/amitkuzi/OrcaPlugin/issues/5): *Sync filaments* on a Centauri Carbon 2 failed with "The printer rejected the access code" after a successful **Test & preview**. OrcaSlicer keeps the access code it first stored for the device and does not refresh it from the preset for this agent. CentauriSync now remembers the code that **Test & preview** / setup confirmed for that printer and tries it, then the default `123456`, when the printer rejects the code Orca passes. If all are rejected, the message says what to do.
+- Fix [#6](https://github.com/amitkuzi/OrcaPlugin/issues/6): the non-Carbon **Elegoo Centauri** and **Elegoo Centauri 2** presets are accepted. They use the Centauri Carbon and Centauri Carbon 2 protocols, and the agent reports the preset's own model (`Elegoo-C`, `Elegoo-C2`), so Orca does not offer to switch the preset.
 - A printer that misses the discovery probe is no longer assumed to be a Centauri Carbon. The agent and **Test & preview** try the Centauri Carbon (keeping a saved 0.2.0 MainboardID), then the Centauri Carbon 2, and report why each failed.
 - The setup reminder shown on preset selection can no longer raise into OrcaSlicer's event dispatch; a failure is only logged.
 
